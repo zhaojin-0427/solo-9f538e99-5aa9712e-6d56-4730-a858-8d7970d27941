@@ -1,0 +1,14 @@
+.git
+.gitignore
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+data/
+*.db
+*.db-wal
+*.db-shm
+scripts/verify-report.json
+*.log
+.DS_Store

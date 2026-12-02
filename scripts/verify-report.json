@@ -1,0 +1,283 @@
+{
+  "base_url": "http://127.0.0.1:8000",
+  "elapsed_seconds": 0.44,
+  "passed": 55,
+  "failed": 0,
+  "results": [
+    {
+      "name": "A0 登记发令时刻",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "A1 登记抢线船 REV-1",
+      "ok": true,
+      "detail": "status=201 payload={'boat': {'boat_id': 'REV-1', 'note': '倒序补记船', 'added_at': '2026-12-02T00:01:25.953Z', 'removed_at': None}}"
+    },
+    {
+      "name": "A2 先登记 outward@+120s",
+      "ok": true,
+      "detail": "status=201"
+    },
+    {
+      "name": "A3 尚无退回时重新起航为空",
+      "ok": true,
+      "detail": "boat={'boat_id': 'REV-1', 'returned': False, 'first_return_at': None, 'restarted': False, 'restart': None}"
+    },
+    {
+      "name": "A4 倒序补记 return@+60s",
+      "ok": true,
+      "detail": "status=201"
+    },
+    {
+      "name": "A5 重新起航=退回后首次过线 @+120s",
+      "ok": true,
+      "detail": "restart={'restart_at': '2026-12-01T23:53:25.000Z', 'return_at': '2026-12-01T23:52:25.000Z', 'crossing_observation_id': 'obs_f20249389630434f', 'return_observation_id': 'obs_d045d2f715e9413c'}"
+    },
+    {
+      "name": "A6a 登记批次船 REV-2",
+      "ok": true,
+      "detail": "status=201"
+    },
+    {
+      "name": "A6 录像批次成批补记 2 条",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "A7 批次凭证可查且保留原始操作",
+      "ok": true,
+      "detail": "status=200 ops=[{'op': 'create', 'boat_id': 'REV-2', 'kind': 'outward', 'observed_at': '2026-12-01T23:53:05Z', 'source': None, 'note': None}, {'op': 'create', 'boat_id': 'REV-2', 'kind': 'return', 'observed_at': '2026-12-01T23:52:15Z', 'source': None, 'note': None}]"
+    },
+    {
+      "name": "A8 批次乱序补记后 REV-2 重新起航=退回(@+50)后首次过线(@+100)",
+      "ok": true,
+      "detail": "restart={'restart_at': '2026-12-01T23:53:05.000Z', 'return_at': '2026-12-01T23:52:15.000Z', 'crossing_observation_id': 'obs_c5addab8119f4267', 'return_observation_id': 'obs_20c2cfa291ec42d8'}"
+    },
+    {
+      "name": "A9 批次含无效删除时返回 404 且错误码明确",
+      "ok": true,
+      "detail": "status=404 code=BATCH_TARGET_NOT_FOUND"
+    },
+    {
+      "name": "A10 失败批次整体回滚（合法 create 也未入账）",
+      "ok": true,
+      "detail": "before=2 after=2"
+    },
+    {
+      "name": "B0 登记发令（40 秒前，4 分钟条件未到）",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "B1 登记抢线船 B-1",
+      "ok": true,
+      "detail": "status=201"
+    },
+    {
+      "name": "B1 登记抢线船 B-2",
+      "ok": true,
+      "detail": "status=201"
+    },
+    {
+      "name": "B2 条件未到确认降旗被退回 409",
+      "ok": true,
+      "detail": "status=409 code=CONDITIONS_NOT_MET"
+    },
+    {
+      "name": "B2b 退回详情列出未退回船且时间条件未满足",
+      "ok": true,
+      "detail": "details={'server_time': '2026-12-02T00:01:26.029Z', 'start_time': '2026-12-02T00:00:46.000Z', 'elapsed_seconds': 40.03, 'time_limit_seconds': 240, 'time_condition_met': False, 'ocs_boat_count': 2, 'all_returned_condition_met': False, 'conditions_met': False, 'not_returned': ['B-1', 'B-2'], 'boats': [{'boat_id': 'B-1', 'note': None, 'added_at': '2026-12-02T00:01:26.019Z', 'returned': False, 'return_count': 0, 'first_return_at': None, 'last_return_at': None, 'return_observations': [], 'restart': None}, {'boat_id': 'B-2', 'note': None, 'added_at': '2026-12-02T00:01:26.024Z', 'returned': False, 'return_count': 0, 'first_return_at': None, 'last_return_at': None, 'return_observations': [], 'restart': None}]}"
+    },
+    {
+      "name": "B3 拒绝后维持挂旗且无凭条",
+      "ok": true,
+      "detail": "flag=flying receipt=None"
+    },
+    {
+      "name": "B3b 原凭条端点 404",
+      "ok": true,
+      "detail": "status=404"
+    },
+    {
+      "name": "B4 两船均退回 -> all_returned",
+      "ok": true,
+      "detail": "not_returned=[] elapsed=40.063"
+    },
+    {
+      "name": "B5 成绩员看到 B-1/B-2 重新起航时刻",
+      "ok": true,
+      "detail": "restarts={'B-1': {'restart_at': '2026-12-02T00:01:06.000Z', 'return_at': '2026-12-02T00:00:56.000Z', 'crossing_observation_id': 'obs_762ded23b3724b87', 'return_observation_id': 'obs_d630bae473e24fb4'}, 'B-2': {'restart_at': '2026-12-02T00:01:11.000Z', 'return_at': '2026-12-02T00:01:01.000Z', 'crossing_observation_id': 'obs_8bcc534489bf4546', 'return_observation_id': 'obs_b74ea1f80a954f33'}}"
+    },
+    {
+      "name": "B6 首次确认降旗成功 201",
+      "ok": true,
+      "detail": "status=201 payload="
+    },
+    {
+      "name": "B7 凭条理由=all_returned 且记录服务端入账时间",
+      "ok": true,
+      "detail": "reason=all_returned confirmed_at=2026-12-02T00:01:26.069Z"
+    },
+    {
+      "name": "B8 凭条冻结入账时名单与全部所据观察",
+      "ok": true,
+      "detail": "boats={'B-1', 'B-2'} obs={'obs_d630bae473e24fb4', 'obs_762ded23b3724b87', 'obs_8bcc534489bf4546', 'obs_b74ea1f80a954f33'}"
+    },
+    {
+      "name": "B9 裁判批次改删整批生效（1 删 1 改）",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "B10 更正后实时评估：B-2 未退回（旧依据失效）",
+      "ok": true,
+      "detail": "not_returned=['B-2'] time_met=False elapsed=40.081"
+    },
+    {
+      "name": "B11 更正仍更新起航判定：B-2 重启消失；B-1 依修正后退回 +12s 仍取 +20s",
+      "ok": true,
+      "detail": "B1={'restart_at': '2026-12-02T00:01:06.000Z', 'return_at': '2026-12-02T00:00:58.000Z', 'crossing_observation_id': 'obs_762ded23b3724b87', 'return_observation_id': 'obs_d630bae473e24fb4'} B2=None"
+    },
+    {
+      "name": "B12 旗仍为 lowered（以入账凭条为准），但实时条件已不满足",
+      "ok": true,
+      "detail": "flag=lowered receipt=rcp_b613be60150847f0"
+    },
+    {
+      "name": "B13 旧依据失效后重报返回原凭条 200/replayed",
+      "ok": true,
+      "detail": "status=200 replayed=True id=rcp_b613be60150847f0"
+    },
+    {
+      "name": "B14 原凭条理由与冻结观察保持首次入账内容",
+      "ok": true,
+      "detail": "快照中的 r_b2=+15s、r_b1=+10s/field 应为首次入账原样"
+    },
+    {
+      "name": "B15 更换幂等键重报仍返回唯一原凭条",
+      "ok": true,
+      "detail": "status=200 id=rcp_b613be60150847f0"
+    },
+    {
+      "name": "B16 GET /api/flag/receipt 即原凭条",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "B17 凭条表始终只有一条",
+      "ok": true,
+      "detail": "count=1"
+    },
+    {
+      "name": "B18 裁定痕迹完整：含 rejected/accepted/replayed",
+      "ok": true,
+      "detail": "outcomes=['replayed', 'replayed', 'accepted', 'rejected']"
+    },
+    {
+      "name": "D0a PATCH 单条观察生效",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "D0b DELETE 单条观察成功",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "D0c 默认列表排除已删除",
+      "ok": true,
+      "detail": "count=0"
+    },
+    {
+      "name": "D0d include_deleted 可见软删记录与 deleted_at",
+      "ok": true,
+      "detail": "payload=[{'id': 'obs_964ab5f822994e46', 'boat_id': 'CR-1', 'kind': 'return', 'observed_at': '2026-12-01T23:59:36.000Z', 'source': 'manual', 'batch_id': None, 'note': '单条更正备注', 'created_at': '2026-12-02T00:01:26.121Z', 'updated_at': '2026-12-02T00:01:26.135Z', 'deleted_at': '2026-12-02T00:01:26.135Z'}]"
+    },
+    {
+      "name": "D1a PUT 整单替换名单为 D-1/D-2",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "D1b D-2 未退回时确认被拒",
+      "ok": true,
+      "detail": "status=409"
+    },
+    {
+      "name": "D1c 从名单更正移除 D-2",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "D1d 名单更正后在列船 D-1 已退回 -> 条件满足",
+      "ok": true,
+      "detail": "not_returned=[]"
+    },
+    {
+      "name": "D1e 确认成功，凭条名单只含 D-1",
+      "ok": true,
+      "detail": "status=201 reason=all_returned"
+    },
+    {
+      "name": "D1f 名单再次更正加回 D-2",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "D1g 实时评估变为 D-2 未退回，但旗仍 lowered 且原凭条不变",
+      "ok": true,
+      "detail": "state=lowered"
+    },
+    {
+      "name": "D1h 无参重报返回 D1 原凭条",
+      "ok": true,
+      "detail": "status=200 id=rcp_ebc892748e7b4dcb"
+    },
+    {
+      "name": "D2a 满 4 分钟且无退回观察 -> reason=time_4min",
+      "ok": true,
+      "detail": "status=201 reason=time_4min"
+    },
+    {
+      "name": "D2b 同键重放原凭条",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "D3 时间与全部退回同时满足 -> reason=both",
+      "ok": true,
+      "detail": "status=201 reason=both"
+    },
+    {
+      "name": "C1 并发请求无传输错误、无 5xx",
+      "ok": true,
+      "detail": "transport_errors=[] 5xx=[]"
+    },
+    {
+      "name": "C2 并发降旗只可能是 201/200/409（条件竞争由事务串行化）",
+      "ok": true,
+      "detail": "lower codes=[200, 200, 201]"
+    },
+    {
+      "name": "C3 并发写入无丢失（记录数=成功创建数 12）",
+      "ok": true,
+      "detail": "db_count=12 create_ok=12"
+    },
+    {
+      "name": "C4 收尾确认返回 200/201",
+      "ok": true,
+      "detail": "status=200 payload={'replayed': True, 'receipt': {'id': 'rcp_51ffba2d20504820', 'idempotency_key': 'conc-key-0', 'confirmed_at': '2026-12-02T00:01:26.318Z', 'reason': 'all_returned', 'requested_by': None, 'request_note': None, 'created_at': '2026-12-02T00:01:26.320Z', 'reason_detail': {'reason_code': 'all_returned', 'summary': '抢线名单中的船只均已登记退回观察', 'time_condition_met': False, 'all_returned_condition_met': True, 'elapsed_seconds': 30.318, 'time_limit_seconds': 240, 'not_returned': []}, 'snapshot': {'rule': '降旗以确认入账时的名单、观察和服务端时间为准；此后更正不修改本凭条', 'race': {'name': '单场帆船赛（个别召回）', 'start_time': '2026-12-02T00:00:56.000Z', 'start_note': None}, 'confirmed_server_time': '2026-12-02T00:01:26.318Z', 'ocs_list': [{'boat_id': 'C-1', 'note': None, 'added_at': '2026-12-02T00:01:26.291Z'}], 'observations': [{'id': 'obs_d7783f95d4614442', 'boat_id': 'C-1', 'kind': 'return', 'observed_at': '2026-12-02T00:01:02.000Z', 'source': 'field', 'batch_id': None, 'note': None, 'created_at': '2026-12-02T00:01:26.303Z', 'updated_at': '2026-12-02T00:01:26.303Z', 'deleted_at': None}, {'id': 'obs_3e6b7e559f9a4824', 'boat_id': 'C-1', 'kind': 'return', 'observed_at': '2026-12-02T00:01:05.000Z', 'source': 'field', 'batch_id': None, 'note': None, 'created_at': '2026-12-02T00:01:26.315Z', 'updated_at': '2026-12-02T00:01:26.315Z', 'deleted_at': None}, {'id': 'obs_f39c04bd07104ae1', 'boat_id': 'C-1', 'kind': 'outward', 'observed_at': '2026-12-02T00:01:07.000Z', 'source': 'field', 'batch_id': None, 'note': None, 'created_at': '2026-12-02T00:01:26.308Z', 'updated_at': '2026-12-02T00:01:26.308Z', 'deleted_at': None}, {'id': 'obs_4b1607c040e648b5', 'boat_id': 'C-1', 'kind': 'outward', 'observed_at': '2026-12-02T00:01:08.000Z', 'source': 'field', 'batch_id': None, 'note': None, 'created_at': '2026-12-02T00:01:26.311Z', 'updated_at': '2026-12-02T00:01:26.311Z', 'deleted_at': None}], 'evaluation': {'server_time': '2026-12-02T00:01:26.318Z', 'start_time': '2026-12-02T00:00:56.000Z', 'elapsed_seconds': 30.318, 'time_limit_seconds': 240, 'time_condition_met': False, 'ocs_boat_count': 1, 'all_returned_condition_met': True, 'conditions_met': True, 'not_returned': [], 'boats': [{'boat_id': 'C-1', 'note': None, 'added_at': '2026-12-02T00:01:26.291Z', 'returned': True, 'return_count': 2, 'first_return_at': '2026-12-02T00:01:02.000Z', 'last_return_at': '2026-12-02T00:01:05.000Z', 'return_observations': [{'id': 'obs_d7783f95d4614442', 'observed_at': '2026-12-02T00:01:02.000Z', 'source': 'field', 'batch_id': None, 'note': None}, {'id': 'obs_3e6b7e559f9a4824', 'observed_at': '2026-12-02T00:01:05.000Z', 'source': 'field', 'batch_id': None, 'note': None}], 'restart': {'restart_at': '2026-12-02T00:01:07.000Z', 'return_at': '2026-12-02T00:01:05.000Z', 'crossing_observation_id': 'obs_f39c04bd07104ae1', 'return_observation_id': 'obs_3e6b7e559f9a4824'}}]}}}}"
+    },
+    {
+      "name": "C5 并发后单场仍只有一条原凭条",
+      "ok": true,
+      "detail": "count=1"
+    },
+    {
+      "name": "C6 最终挂旗状态为 lowered",
+      "ok": true,
+      "detail": "flag=lowered"
+    }
+  ]
+}
