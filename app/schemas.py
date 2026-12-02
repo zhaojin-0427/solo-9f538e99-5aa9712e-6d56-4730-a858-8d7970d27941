@@ -98,3 +98,16 @@ class LowerIn(BaseModel):
     )
     confirmed_by: str | None = Field(default=None, max_length=64)
     note: str | None = Field(default=None, max_length=500)
+
+
+# ---- 完赛时限：终点过线登记 ----
+
+
+class FinishCrossingIn(BaseModel):
+    boat_id: str = Field(min_length=1, max_length=64, description="帆号")
+    crossed_at: datetime | None = Field(
+        default=None,
+        description="终点过线时刻（ISO-8601）；省略取服务端当前时间；可早于既有记录=倒序补记",
+    )
+    source: ObservationSource = "field"
+    note: str | None = Field(default=None, max_length=500)

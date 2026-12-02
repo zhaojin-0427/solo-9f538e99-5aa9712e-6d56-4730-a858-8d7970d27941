@@ -17,9 +17,13 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import sqlite3
+import threading
 import uuid
 from collections import defaultdict
+from datetime import timedelta
 from typing import Any
 
 from .db import transaction
@@ -28,6 +32,25 @@ from .schemas import BatchIn, LowerIn, ObservationPatch
 from .timeutil import now_utc, parse_dt, to_iso
 
 LOWER_TIME_LIMIT_SECONDS = 4 * 60  # 发令满四分钟
+
+# 完赛时限：全场最早有效终点过线之后 20 分钟关门；恰好到点仍算窗口内。
+FINISH_WINDOW_SECONDS = 20 * 60
+
+# 完赛结果码与中文标签（对外响应同时给出 code 与 label）。
+FINISH_STATUS_WITHIN = "WITHIN_WINDOW"        # 窗口内
+FINISH_STATUS_OVERTIME = "OVERTIME"          # 超时
+FINISH_STATUS_NONE = "NO_VALID_FINISH"        # 暂无有效过线
+FINISH_STATUS_LABELS = {
+    FINISH_STATUS_WITHIN: "窗口内",
+    FINISH_STATUS_OVERTIME: "超时",
+    FINISH_STATUS_NONE: "暂无有效过线",
+}
+
+# 终点过线被判无效的原因码（可多选）。
+FINISH_REASON_START_NOT_SET = "START_TIME_NOT_SET"
+FINISH_REASON_NOT_AFTER_START = "CROSSING_NOT_AFTER_START"
+FINISH_REASON_RESTART_UNKNOWN = "RESTART_NOT_DETERMINED"
+FINISH_REASON_NOT_AFTER_RESTART = "CROSSING_NOT_AFTER_RESTART"
 
 
 def new_id(prefix: str) -> str:
@@ -723,6 +746,455 @@ def confirm_lowering(conn, payload: LowerIn) -> tuple[dict[str, Any], bool]:
         raise
 
 
+# ---------------------------------------------------------------- 完赛时限（终点关门）
+
+
+class FinishClosingCache:
+    """关门时刻核算结果的进程内复用缓存。
+
+    键为相关表（race / ocs_boats / observations / finish_crossings）全部
+    已入账内容的 sha256 指纹：数据与判定依据均未变时，连查不同帆号复用同一份
+    全场核算结果；补记/撤销过线或更正发令、名单、召回观察等任何写入都会改变
+    指纹，下一次查询在自己的读快照上重算并替换缓存。
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._fingerprint: str | None = None
+        self._evaluation: dict[str, Any] | None = None
+        self.hits = 0
+        self.misses = 0
+
+    def lookup(self, fingerprint: str) -> tuple[dict[str, Any] | None, bool]:
+        with self._lock:
+            if self._fingerprint == fingerprint and self._evaluation is not None:
+                self.hits += 1
+                return self._evaluation, True
+            self.misses += 1
+            return None, False
+
+    def store(self, fingerprint: str, evaluation: dict[str, Any]) -> None:
+        with self._lock:
+            self._fingerprint = fingerprint
+            self._evaluation = evaluation
+
+    def clear(self) -> None:
+        with self._lock:
+            self._fingerprint = None
+            self._evaluation = None
+            self.hits = 0
+            self.misses = 0
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {"hits": self.hits, "misses": self.misses}
+
+
+finish_closing_cache = FinishClosingCache()
+
+
+def create_finish_crossing(
+    conn, *, boat_id: str, crossed_at: Any, source: str, note: str | None
+) -> dict[str, Any]:
+    """终点裁判按帆号登记一条终点过线；crossed_at 可任意倒序补记。"""
+    boat_id = (boat_id or "").strip()
+    if not boat_id:
+        raise ApiError(422, "INVALID_BOAT_ID", "帆号不能为空")
+    if source not in ("field", "video", "manual"):
+        raise ApiError(422, "INVALID_SOURCE", f"过线来源非法: {source}")
+    stamp = to_iso(parse_dt(crossed_at, now_utc()))
+    now = to_iso(now_utc())
+    crossing_id = new_id("fin")
+    with transaction(conn):
+        conn.execute(
+            "INSERT INTO finish_crossings "
+            "(id, boat_id, crossed_at, source, note, created_at, updated_at, revoked_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+            (crossing_id, boat_id, stamp, source, note, now, now),
+        )
+    return get_finish_crossing(conn, crossing_id)
+
+
+def list_finish_crossings(
+    conn, *, boat_id: str | None = None, include_revoked: bool = False
+) -> list[dict[str, Any]]:
+    sql = "SELECT * FROM finish_crossings WHERE 1=1"
+    params: list[Any] = []
+    if not include_revoked:
+        sql += " AND revoked_at IS NULL"
+    if boat_id is not None and boat_id.strip():
+        sql += " AND boat_id = ?"
+        params.append(boat_id.strip())
+    sql += " ORDER BY crossed_at ASC, created_at ASC, id ASC"
+    return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def get_finish_crossing(
+    conn, crossing_id: str, *, include_revoked: bool = False
+) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT * FROM finish_crossings WHERE id = ?", (crossing_id,)
+    ).fetchone()
+    if row is None or (row["revoked_at"] is not None and not include_revoked):
+        raise NotFound(
+            "FINISH_CROSSING_NOT_FOUND",
+            f"终点过线记录 {crossing_id} 不存在或已撤销",
+        )
+    return dict(row)
+
+
+def revoke_finish_crossing(conn, crossing_id: str) -> dict[str, Any]:
+    """按记录号撤销一条终点过线（软撤销留痕）；重复/不存在 -> 404。"""
+    now = to_iso(now_utc())
+    with transaction(conn):
+        cur = conn.execute(
+            "UPDATE finish_crossings SET revoked_at = ?, updated_at = ? "
+            "WHERE id = ? AND revoked_at IS NULL",
+            (now, now, crossing_id),
+        )
+        if cur.rowcount == 0:
+            raise NotFound(
+                "FINISH_CROSSING_NOT_FOUND",
+                f"终点过线记录 {crossing_id} 不存在或已撤销，无法重复撤销",
+            )
+    return get_finish_crossing(conn, crossing_id, include_revoked=True)
+
+
+def _finish_basis_fingerprint(conn) -> str:
+    """核算依据指纹：覆盖发令时刻与三类相关表的全部已入账内容。
+
+    关门判定本身只依赖其中的时刻/状态字段，但响应还会回显备注、来源等
+    展示字段，因此指纹取整表内容哈希：任何写入/更正都会改变指纹并触发重算；
+    而判定依据与数据均未变的连续查询（如连查不同帆号）必然命中复用缓存。
+    """
+    race = get_race(conn) or {}
+    ocs_rows = conn.execute("SELECT * FROM ocs_boats ORDER BY boat_id ASC").fetchall()
+    obs_rows = conn.execute("SELECT * FROM observations ORDER BY id ASC").fetchall()
+    fin_rows = conn.execute("SELECT * FROM finish_crossings ORDER BY id ASC").fetchall()
+    payload = {
+        "window_seconds": FINISH_WINDOW_SECONDS,
+        "race": dict(race),
+        "ocs": [dict(r) for r in ocs_rows],
+        "observations": [dict(r) for r in obs_rows],
+        "finish_crossings": [dict(r) for r in fin_rows],
+    }
+    blob = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _finish_crossing_invalid_reasons(
+    crossing_dt: Any, *, start_dt: Any, ocs_active: bool, restart: dict[str, Any] | None
+) -> list[str]:
+    """一条过线记录相对于当前判定依据的无效原因；空列表即“有效终点过线”。
+
+    - 必须晚于发令时刻（发令后；发令未登记则全部无效）；
+    - 在列抢线船还必须晚于当前判定的重新起航时刻；该船尚无重新起航
+      判定（restart=null）时，其过线一律无效。
+    比较均为严格“晚于”；关门窗口本身则是恰好到点也算（见分类）。
+    """
+    reasons: list[str] = []
+    if start_dt is None:
+        reasons.append(FINISH_REASON_START_NOT_SET)
+    elif not crossing_dt > start_dt:
+        reasons.append(FINISH_REASON_NOT_AFTER_START)
+    if ocs_active:
+        if restart is None:
+            reasons.append(FINISH_REASON_RESTART_UNKNOWN)
+        elif not crossing_dt > parse_dt(restart["restart_at"]):
+            reasons.append(FINISH_REASON_NOT_AFTER_RESTART)
+    return reasons
+
+
+def _finish_crossing_entry(
+    row: dict[str, Any], *, start_dt: Any, ocs_active: bool, restart: dict[str, Any] | None
+) -> dict[str, Any]:
+    crossing_dt = parse_dt(row["crossed_at"])
+    reasons = _finish_crossing_invalid_reasons(
+        crossing_dt, start_dt=start_dt, ocs_active=ocs_active, restart=restart
+    )
+    return {
+        "id": row["id"],
+        "boat_id": row["boat_id"],
+        "crossed_at": row["crossed_at"],
+        "source": row["source"],
+        "note": row.get("note"),
+        "created_at": row["created_at"],
+        "valid": not reasons,
+        "invalid_reasons": reasons,
+    }
+
+
+def evaluate_finish_fleet(conn) -> dict[str, Any]:
+    """计算全场关门时刻与每艘船的结果（调用方须已开启读事务以固定快照）。
+
+    规则：
+    1. 每艘船取其“发令后、（在列抢线船还须）晚于当前重新起航时刻”的
+       最早一条有效过线，该记录即该船所据过线记录号；
+    2. 全场所有船的最早有效过线时刻 + 20 分钟 = 关门时刻；
+       全场没有有效过线时关门时刻为 None；
+    3. 每船所据过线时刻 <= 关门时刻（恰好到点含等号）-> 窗口内；
+       晚于关门 -> 超时；没有有效过线 -> 暂无有效过线。
+    全部基于当前已入账数据实时重算，因此补记/撤销或更正发令、名单、
+    召回观察导致关门时刻变化后，所有船立即按新时限判定。
+    """
+    race = require_race(conn)
+    start_dt = parse_dt(race["start_time"]) if race.get("start_time") else None
+
+    active_ocs = list_active_ocs(conn)
+    ocs_by_id = {b["boat_id"]: b for b in active_ocs}
+
+    obs_by_boat: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for obs in list_observations(conn):
+        obs_by_boat[obs["boat_id"]].append(obs)
+
+    fin_by_boat: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in list_finish_crossings(conn):
+        fin_by_boat[row["boat_id"]].append(row)
+
+    # 舰队口径：当前在列抢线船 ∪ 有未撤销过线记录的帆号；
+    # 任意其他帆号的单船查询由 get_boat_finish_result 合成空视图。
+    boat_ids = sorted(set(ocs_by_id) | set(fin_by_boat))
+
+    boat_data: list[dict[str, Any]] = []
+    earliest_key: tuple[Any, str, str] | None = None
+    earliest_bid: str | None = None
+    earliest_entry: dict[str, Any] | None = None
+
+    for bid in boat_ids:
+        ocs_active = bid in ocs_by_id
+        boat_obs = obs_by_boat.get(bid, [])
+        if ocs_active:
+            ret_obs = sorted(
+                [o for o in boat_obs if o["kind"] == "return"],
+                key=lambda o: (parse_dt(o["observed_at"]), o["created_at"], o["id"]),
+            )
+            out_obs = sorted(
+                [o for o in boat_obs if o["kind"] == "outward"],
+                key=lambda o: (parse_dt(o["observed_at"]), o["created_at"], o["id"]),
+            )
+            restart = _restart_from(ret_obs, out_obs)
+        else:
+            restart = None
+
+        rows = sorted(
+            fin_by_boat.get(bid, []),
+            key=lambda r: (parse_dt(r["crossed_at"]), r["created_at"], r["id"]),
+        )
+        entries = [
+            _finish_crossing_entry(
+                r, start_dt=start_dt, ocs_active=ocs_active, restart=restart
+            )
+            for r in rows
+        ]
+        valid_entries = [e for e in entries if e["valid"]]
+        basis = valid_entries[0] if valid_entries else None
+        boat_data.append(
+            {
+                "boat_id": bid,
+                "note": ocs_by_id.get(bid, {}).get("note") if ocs_active else None,
+                "on_recall_list": ocs_active,
+                "restart": restart,
+                "entries": entries,
+                "basis": basis,
+            }
+        )
+        if basis is not None:
+            key = (parse_dt(basis["crossed_at"]), basis["created_at"], basis["id"])
+            if earliest_key is None or key < earliest_key:
+                earliest_key = key
+                earliest_bid = bid
+                earliest_entry = basis
+
+    if earliest_key is not None:
+        closing_dt = earliest_key[0] + timedelta(seconds=FINISH_WINDOW_SECONDS)
+        closing_at: str | None = to_iso(closing_dt)
+        closing_basis: dict[str, Any] | None = {
+            "boat_id": earliest_bid,
+            "crossing_id": earliest_entry["id"],
+            "crossed_at": earliest_entry["crossed_at"],
+            "created_at": earliest_entry["created_at"],
+        }
+        earliest_valid_at = earliest_entry["crossed_at"]
+    else:
+        closing_dt = None
+        closing_at = None
+        closing_basis = None
+        earliest_valid_at = None
+
+    boat_views: list[dict[str, Any]] = []
+    counts = {
+        FINISH_STATUS_WITHIN: 0,
+        FINISH_STATUS_OVERTIME: 0,
+        FINISH_STATUS_NONE: 0,
+    }
+    for data in boat_data:
+        basis = data["basis"]
+        if basis is None or closing_dt is None:
+            status = FINISH_STATUS_NONE
+            within = False
+            margin = None
+            after = None
+        else:
+            basis_dt = parse_dt(basis["crossed_at"])
+            margin_seconds = (closing_dt - basis_dt).total_seconds()
+            # 恰好等于关门时刻也算窗口内（闭区间）。
+            if basis_dt <= closing_dt:
+                status = FINISH_STATUS_WITHIN
+                within = True
+                after = 0.0
+            else:
+                status = FINISH_STATUS_OVERTIME
+                within = False
+                after = (basis_dt - closing_dt).total_seconds()
+            margin = round(margin_seconds, 3)
+        counts[status] += 1
+        boat_views.append(
+            {
+                "boat_id": data["boat_id"],
+                "note": data["note"],
+                "on_recall_list": data["on_recall_list"],
+                "restart": data["restart"],
+                "basis_crossing_id": basis["id"] if basis else None,
+                "basis_crossed_at": basis["crossed_at"] if basis else None,
+                "result_status": status,
+                "result_label": FINISH_STATUS_LABELS[status],
+                "within_window": within,
+                "window_margin_seconds": margin,
+                "seconds_after_closing": round(after, 3) if after is not None else None,
+                "active_crossing_count": len(data["entries"]),
+                "valid_crossing_count": len([e for e in data["entries"] if e["valid"]]),
+                "crossings": data["entries"],
+            }
+        )
+
+    return {
+        "start_time": race.get("start_time"),
+        "window_seconds": FINISH_WINDOW_SECONDS,
+        "closing_at": closing_at,
+        "closing_basis": closing_basis,
+        "earliest_valid_crossing_at": earliest_valid_at,
+        "counts": {
+            "boats": len(boat_views),
+            "within_window": counts[FINISH_STATUS_WITHIN],
+            "overtime": counts[FINISH_STATUS_OVERTIME],
+            "no_valid_finish": counts[FINISH_STATUS_NONE],
+        },
+        "boats": boat_views,
+    }
+
+
+def get_finish_evaluation(conn) -> tuple[dict[str, Any], dict[str, Any]]:
+    """在同一个读事务快照内完成指纹与核算；依据未变时复用缓存结果。
+
+    显式 BEGIN 的延迟读事务在 WAL 下不会阻塞终点报线的写事务，反之亦然；
+    事务内所有 SELECT 看到同一快照，因此单次查询的关门时刻与各船判定
+    基于同一份已入账数据。
+    """
+    conn.execute("BEGIN")
+    try:
+        fingerprint = _finish_basis_fingerprint(conn)
+        cached, reused = finish_closing_cache.lookup(fingerprint)
+        if cached is None:
+            evaluation = evaluate_finish_fleet(conn)
+            finish_closing_cache.store(fingerprint, evaluation)
+        else:
+            evaluation = cached
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+    stats = finish_closing_cache.stats()
+    cache_info = {
+        "reused": reused,
+        "hits": stats["hits"],
+        "misses": stats["misses"],
+        "fingerprint": fingerprint[:16],
+    }
+    return evaluation, cache_info
+
+
+def _empty_finish_boat_view(boat_id: str) -> dict[str, Any]:
+    return {
+        "boat_id": boat_id,
+        "note": None,
+        "on_recall_list": False,
+        "restart": None,
+        "basis_crossing_id": None,
+        "basis_crossed_at": None,
+        "result_status": FINISH_STATUS_NONE,
+        "result_label": FINISH_STATUS_LABELS[FINISH_STATUS_NONE],
+        "within_window": False,
+        "window_margin_seconds": None,
+        "seconds_after_closing": None,
+        "active_crossing_count": 0,
+        "valid_crossing_count": 0,
+        "crossings": [],
+    }
+
+
+def get_boat_finish_result(conn, boat_id: str) -> dict[str, Any]:
+    """按帆号查询：所据过线记录号、统一关门时刻与窗口/超时/无有效过线结果。"""
+    boat_id = (boat_id or "").strip()
+    if not boat_id:
+        raise ApiError(422, "INVALID_BOAT_ID", "帆号不能为空")
+    evaluation, cache_info = get_finish_evaluation(conn)
+    view = next((b for b in evaluation["boats"] if b["boat_id"] == boat_id), None)
+    if view is None:
+        # 该帆号既无有效过线也不在当前名单：仍按同一份关门核算返回“暂无有效过线”。
+        view = _empty_finish_boat_view(boat_id)
+    return {
+        "server_time": to_iso(now_utc()),
+        "start_time": evaluation["start_time"],
+        "window_seconds": evaluation["window_seconds"],
+        "boat_id": boat_id,
+        "result_status": view["result_status"],
+        "result_label": view["result_label"],
+        "basis_crossing_id": view["basis_crossing_id"],
+        "basis_crossed_at": view["basis_crossed_at"],
+        "closing_at": evaluation["closing_at"],
+        "closing_basis": evaluation["closing_basis"],
+        "boat": view,
+        "closing_cache": cache_info,
+    }
+
+
+def get_finish_closing(conn) -> dict[str, Any]:
+    """全场关门时刻、所据最早有效过线与全部船判定。"""
+    evaluation, cache_info = get_finish_evaluation(conn)
+    return {
+        "server_time": to_iso(now_utc()),
+        "start_time": evaluation["start_time"],
+        "window_seconds": evaluation["window_seconds"],
+        "closing_at": evaluation["closing_at"],
+        "closing_basis": evaluation["closing_basis"],
+        "earliest_valid_crossing_at": evaluation["earliest_valid_crossing_at"],
+        "counts": evaluation["counts"],
+        "boats": evaluation["boats"],
+        "closing_cache": cache_info,
+    }
+
+
+def list_finish_results(conn, boat_id: str | None = None) -> dict[str, Any]:
+    """全部帆号的完赛结果；带 boat_id 时等价于单船查询的响应结构。"""
+    if boat_id is not None and boat_id.strip():
+        return get_boat_finish_result(conn, boat_id)
+    evaluation, cache_info = get_finish_evaluation(conn)
+    return {
+        "server_time": to_iso(now_utc()),
+        "start_time": evaluation["start_time"],
+        "window_seconds": evaluation["window_seconds"],
+        "closing_at": evaluation["closing_at"],
+        "closing_basis": evaluation["closing_basis"],
+        "earliest_valid_crossing_at": evaluation["earliest_valid_crossing_at"],
+        "counts": evaluation["counts"],
+        "results": evaluation["boats"],
+        "closing_cache": cache_info,
+    }
+
+
 # ---------------------------------------------------------------- 演示/核对辅助
 
 def reset_all(conn) -> None:
@@ -732,6 +1204,7 @@ def reset_all(conn) -> None:
             "flag_attempts",
             "lowering_receipts",
             "observation_batches",
+            "finish_crossings",
             "observations",
             "ocs_boats",
         ):
@@ -744,6 +1217,8 @@ def reset_all(conn) -> None:
             "flag_state = 'flying', lowered_at = NULL, updated_at = ? WHERE id = 1",
             (to_iso(now_utc()),),
         )
+    # 数据已全部复位，关门核算缓存与计数一并清空（下次查询必然重算）。
+    finish_closing_cache.clear()
 
 
 def seed_demo() -> bool:

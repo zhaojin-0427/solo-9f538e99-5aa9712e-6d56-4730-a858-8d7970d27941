@@ -1,7 +1,7 @@
 """SQLite 连接、schema 与事务辅助。
 
 单场 API：race 表只有 id=1 一行，保存发令时刻与挂旗/降旗状态；
-抢线名单、观察记录、录像批次、降旗凭条与裁定尝试分别建表。
+抢线名单、观察记录、终点过线、录像批次、降旗凭条与裁定尝试分别建表。
 
 并发策略：
 - WAL 模式 + busy_timeout，写事务使用 BEGIN IMMEDIATE 提前拿写锁；
@@ -81,6 +81,22 @@ CREATE TABLE IF NOT EXISTS lowering_receipts (
     request_note     TEXT,
     created_at       TEXT NOT NULL
 );
+
+-- 终点过线记录（完赛时限）：终点裁判按帆号登记；crossed_at 为事件时刻，
+-- 允许倒序补记；撤销为软撤销（revoked_at），按记录号撤销后不参与关门核算。
+CREATE TABLE IF NOT EXISTS finish_crossings (
+    id           TEXT PRIMARY KEY,               -- fin_xxxxxxxx（所据过线记录号）
+    boat_id      TEXT NOT NULL,                  -- 帆号
+    crossed_at   TEXT NOT NULL,                  -- 终点过线时刻（UTC ISO；可早于既有记录补记）
+    source       TEXT NOT NULL DEFAULT 'field'
+                 CHECK (source IN ('field', 'video', 'manual')),
+    note         TEXT,
+    created_at   TEXT NOT NULL,                  -- 服务端入账时刻
+    updated_at   TEXT NOT NULL,
+    revoked_at   TEXT                            -- 撤销时刻；NULL=有效记录
+);
+CREATE INDEX IF NOT EXISTS idx_finish_boat_time ON finish_crossings(boat_id, crossed_at);
+CREATE INDEX IF NOT EXISTS idx_finish_revoked   ON finish_crossings(revoked_at);
 
 -- 每次降旗请求的裁定痕迹（退回 / 受理 / 重放原凭条）。
 CREATE TABLE IF NOT EXISTS flag_attempts (

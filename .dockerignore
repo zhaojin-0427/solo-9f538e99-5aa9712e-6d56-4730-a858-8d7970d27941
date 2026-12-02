@@ -5,10 +5,12 @@ venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
 data/
 *.db
 *.db-wal
 *.db-shm
 scripts/verify-report.json
+scripts/verify-finish-report.json
 *.log
 .DS_Store

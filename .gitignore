@@ -4,6 +4,7 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+.ruff_cache/
 
 # 本地 SQLite 数据与 WAL 文件
 data/
@@ -17,3 +18,4 @@ data/
 
 # 核对脚本生成的 JSON 报告
 scripts/verify-report.json
+scripts/verify-finish-report.json

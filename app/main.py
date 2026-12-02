@@ -22,6 +22,7 @@ from .errors import ApiError
 from .schemas import (
     BatchIn,
     BoatIn,
+    FinishCrossingIn,
     LowerIn,
     ObservationIn,
     ObservationPatch,
@@ -36,6 +37,7 @@ TAGS = [
     {"name": "recall-list", "description": "个别召回抢线名单（旗手视角）"},
     {"name": "observations", "description": "退回 / 再次过线观察，含录像批次"},
     {"name": "scoring", "description": "成绩员视角：各船重新起航时刻"},
+    {"name": "finish", "description": "完赛时限：终点过线登记/撤销、关门时刻与窗口判定"},
     {"name": "flag", "description": "降旗条件评估、确认与原凭条重报"},
 ]
 
@@ -49,12 +51,17 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="帆船赛个别召回 API（单场）",
-    version="1.0.0",
+    title="帆船赛召回与完赛时限 API（单场）",
+    version="1.1.0",
     description=(
         "登记发令时刻与抢线（OCS）名单；分别记录船身完全退回起航侧、"
         "再次向赛道过线的时刻（支持倒序补记与录像批次整批改删）；"
         "发令满 4 分钟或抢线船全部退回方可确认降旗，重报返回原凭条。\n\n"
+        "完赛时限：终点裁判按帆号登记终点过线（可倒序补记、按记录号撤销）；"
+        "每船取发令后最早的有效过线（在列抢线船还须晚于当前重新起航时刻），"
+        "全场最早有效过线 + 20 分钟为关门时刻（恰好到点也算窗口内）；"
+        "按帆号返回所据过线记录号、关门时刻与「窗口内 / 超时 / 暂无有效过线」。"
+        "补记、撤销或更正发令/名单/召回观察后全部实时重判，依据未变时复用已算关门时刻。\n\n"
         "所有时间均为 UTC ISO-8601；服务端时间以响应中的 `server_time` 为准。"
     ),
     openapi_tags=TAGS,
@@ -317,6 +324,124 @@ def restart_times(conn=Depends(get_db)):
         "start_time": evaluation["start_time"],
         "boats": boats,
     }
+
+
+# ---------------------------------------------------------------- finish / 完赛时限
+
+@app.post(
+    "/api/finish/crossings",
+    tags=["finish"],
+    status_code=201,
+    summary="终点裁判按帆号登记终点过线（observed_at 可早于既有记录=倒序补记）",
+)
+@app.post("/api/finish/records", tags=["finish"], status_code=201, include_in_schema=False)
+@app.post("/api/finish", tags=["finish"], status_code=201, include_in_schema=False)
+@app.post("/api/finish-times", tags=["finish"], status_code=201, include_in_schema=False)
+def create_finish_crossing(body: FinishCrossingIn, conn=Depends(get_db)):
+    crossing = services.create_finish_crossing(
+        conn,
+        boat_id=body.boat_id,
+        crossed_at=body.crossed_at,
+        source=body.source,
+        note=body.note,
+    )
+    return {"crossing": crossing}
+
+
+@app.get(
+    "/api/finish/crossings",
+    tags=["finish"],
+    summary="查询终点过线记录（默认按过线时刻升序、排除已撤销）",
+)
+def list_finish_crossings(
+    boat_id: str | None = Query(None),
+    include_revoked: bool = Query(False),
+    conn=Depends(get_db),
+):
+    items = services.list_finish_crossings(
+        conn, boat_id=boat_id, include_revoked=include_revoked
+    )
+    return {"crossings": items, "count": len(items)}
+
+
+@app.get(
+    "/api/finish/crossings/{crossing_id}",
+    tags=["finish"],
+    summary="查看单条终点过线记录（?include_revoked=true 可查已撤销）",
+)
+def get_finish_crossing(
+    crossing_id: str,
+    include_revoked: bool = Query(False),
+    conn=Depends(get_db),
+):
+    return {
+        "crossing": services.get_finish_crossing(
+            conn, crossing_id, include_revoked=include_revoked
+        )
+    }
+
+
+@app.delete(
+    "/api/finish/crossings/{crossing_id}",
+    tags=["finish"],
+    summary="按记录号撤销终点过线（软撤销留痕；关门时刻与各船结果随即重算）",
+)
+@app.delete("/api/finish/records/{crossing_id}", tags=["finish"], include_in_schema=False)
+def revoke_finish_crossing(crossing_id: str, conn=Depends(get_db)):
+    crossing = services.revoke_finish_crossing(conn, crossing_id)
+    return {"revoked": True, "id": crossing_id, "crossing": crossing}
+
+
+@app.get(
+    "/api/finish/closing",
+    tags=["finish"],
+    summary="全场关门时刻（最早有效过线+20 分钟）、所据记录与各船判定",
+)
+@app.get("/api/finish/closing-time", tags=["finish"], include_in_schema=False)
+@app.get("/api/finish/deadline", tags=["finish"], include_in_schema=False)
+@app.get("/api/finish", tags=["finish"], include_in_schema=False)
+def finish_closing(conn=Depends(get_db)):
+    return services.get_finish_closing(conn)
+
+
+@app.get(
+    "/api/finish/results",
+    tags=["finish"],
+    summary="全部帆号完赛结果；带 ?boat_id= 时返回单船查询结构",
+)
+@app.get("/api/finish-times", tags=["finish"], include_in_schema=False)
+def finish_results(
+    boat_id: str | None = Query(None, description="可选：只查某帆号"),
+    conn=Depends(get_db),
+):
+    return services.list_finish_results(conn, boat_id=boat_id)
+
+
+@app.get(
+    "/api/finish/results/{boat_id}",
+    tags=["finish"],
+    summary="按帆号查所据过线记录号、关门时刻和结果（窗口内/超时/暂无有效过线）",
+)
+@app.get("/api/finish/by-boat/{boat_id}", tags=["finish"], include_in_schema=False)
+@app.get("/api/finish/boat/{boat_id}", tags=["finish"], include_in_schema=False)
+@app.get("/api/finish-times/{boat_id}", tags=["finish"], include_in_schema=False)
+def finish_boat_result(boat_id: str, conn=Depends(get_db)):
+    return services.get_boat_finish_result(conn, boat_id)
+
+
+# 与成绩员视角一致的兼容路径（同一套核算）。
+@app.get("/api/scoring/finish-times", tags=["scoring"], include_in_schema=False)
+def scoring_finish_times(conn=Depends(get_db)):
+    return services.list_finish_results(conn)
+
+
+@app.get(
+    "/api/scoring/finish-times/{boat_id}",
+    tags=["scoring"],
+    include_in_schema=False,
+)
+def scoring_finish_time_boat(boat_id: str, conn=Depends(get_db)):
+    return services.get_boat_finish_result(conn, boat_id)
 
 
 # ---------------------------------------------------------------- flag
